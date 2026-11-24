@@ -8,7 +8,6 @@ import { WinnersTicker } from "@/components/WinnersTicker";
 import { HeroBanner, Shortcuts, SectionHeading, FilterBar } from "@/components/home/Panels";
 import { PartnerSupport } from "@/components/PartnerSupport";
 import { FeaturedMatches } from "@/components/home/FeaturedMatches";
-import { RecommendedCodes } from "@/components/home/RecommendedCodes";
 import { NewsStrip } from "@/components/home/NewsStrip";
 import { useFeed } from "@/lib/feed";
 import { useNow } from "@/lib/now";
@@ -24,7 +23,7 @@ const TAB_TITLES: Record<string, string> = {
 
 /**
  * The home page: banner, shortcuts, a featured strip (live games, or the next
- * kickoffs when nothing is in play), recommended codes, then the full board
+ * kickoffs when nothing is in play), then the full board
  * under a day filter. A `?tab=` in the URL skips the furniture and shows the
  * board on that cut alone.
  */
@@ -84,8 +83,6 @@ export function HomeBoard() {
             <FeaturedMatches matches={featured.list} />
           </section>
         )}
-
-        <RecommendedCodes />
 
         <section>
           <SectionHeading
