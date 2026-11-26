@@ -93,6 +93,8 @@ export async function POST(req: Request) {
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
+  // PayPulse and PotPay finish on the rail's own page; there is no handset prompt to wait on.
+  const hosted = adapter.id === "paypulse" || adapter.id === "potpay";
   if (recent && recent.provider === adapter.id) {
     const recentMeta = (recent.metadata ?? {}) as Record<string, unknown>;
     const outcome = await adapter.status(recent.reference, recentMeta);
@@ -101,13 +103,13 @@ export async function POST(req: Request) {
       // the player goes back to the page where the code is typed in.
       const awaitingCode = recentMeta.otp_required === true && recentMeta.otp_verified !== true;
       const checkout =
-        adapter.id === "paypulse"
+        hosted
           ? httpsCheckoutUrl(recentMeta.checkout_url)
           : awaitingCode
             ? alphapayHostedUrl(recent.reference, recentMeta) || null
             : alphapaySessionUrl(recentMeta.checkout_url);
-      // A PayPulse row with no https page cannot be reused. Start a new one.
-      if (adapter.id !== "paypulse" || checkout) {
+      // A hosted row with no https page cannot be reused. Start a new one.
+      if (!hosted || checkout) {
         const waitSeconds = Math.max(
           5,
           Math.ceil((Date.parse(recent.created_at) + RECENT_WINDOW_MS - Date.now()) / 1000),
@@ -116,8 +118,8 @@ export async function POST(req: Request) {
           reference: recent.reference,
           provider: adapter.id,
           redirectUrl: checkout,
-          awaitingPrompt: adapter.id === "paypulse" ? false : !awaitingCode,
-          awaitingOtp: adapter.id === "paypulse" ? false : awaitingCode,
+          awaitingPrompt: hosted ? false : !awaitingCode,
+          awaitingOtp: hosted ? false : awaitingCode,
           reused: true,
           amount: Number(recent.amount),
           waitSeconds,

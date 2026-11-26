@@ -1,8 +1,8 @@
 
 export type PayoutRail = "mobile" | "bank";
-export type Gateway = "alphapay" | "paypulse";
+export type Gateway = "alphapay" | "paypulse" | "potpay";
 
-export const GATEWAYS: Gateway[] = ["alphapay", "paypulse"];
+export const GATEWAYS: Gateway[] = ["alphapay", "paypulse", "potpay"];
 
 export type KycKind = "bvn" | "nin" | "national_id";
 
@@ -162,6 +162,15 @@ const BASE: Record<string, CountryConfig> = {
   },
 };
 
+/**
+ * DEPOSIT_GATEWAY_<CC> moves a country to another rail without a code change.
+ * Only read on the server; a value that is not a known gateway is ignored.
+ */
+function gatewayFor(code: string, fallback: Gateway | null): Gateway | null {
+  const raw = (process.env[`DEPOSIT_GATEWAY_${code}`] ?? "").trim().toLowerCase();
+  return (GATEWAYS as string[]).includes(raw) ? (raw as Gateway) : fallback;
+}
+
 function num(name: string, fallback: number): number {
   const raw = process.env[name];
 
@@ -180,6 +189,8 @@ export function getCountry(
 
   return {
     ...base,
+
+    gateway: gatewayFor(base.code, base.gateway),
 
     minFirstDeposit: num(
       `MIN_FIRST_DEPOSIT_${base.code}`,

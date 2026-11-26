@@ -623,9 +623,142 @@ const paypulse: GatewayAdapter = {
   },
 };
 
+// ------------------------------------------------------------------ PotPay
+
+/**
+ * PotPay (https://potpay.online/docs). Hosted checkout; amounts are major
+ * units (50.00 is GH₵50). The domain sent with each payment must be on the
+ * account's whitelist or the request is refused with 403.
+ */
+const POTPAY_BASE = "https://api.potpay.online/api";
+
+/** The player's browser returns here, and PotPay posts its webhook here too. */
+export const POTPAY_CALLBACK_PATH = "/api/deposits/potpay/callback";
+
+/** The whitelisted domain: POTPAY_DOMAIN, or the site's own host without www. */
+function potpayDomain(origin: string): string {
+  const set = (env("POTPAY_DOMAIN") ?? "").trim().toLowerCase();
+  if (set) return set.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  return new URL(origin).hostname.replace(/^www\./, "");
+}
+
+function potpayErrorMessage(json: Record<string, unknown> | null, status: number): string {
+  const error = json?.error;
+  const raw =
+    error && typeof error === "object"
+      ? (error as Record<string, unknown>).message
+      : (json?.detail ?? json?.message);
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (status === 401 || status === 403 || /whitelist|api key|secret|token|unauthor/i.test(text)) {
+    // Account-side problems are the operator's to fix, not the player's to read.
+    return "PotPay deposits are not available right now";
+  }
+  return text ? text.slice(0, 160) : "PotPay could not start this payment";
+}
+
+async function potpayRequest(
+  path: string,
+  init?: { method?: string; body?: string },
+): Promise<{ status: number; json: Record<string, unknown> | null }> {
+  const key = env("POTPAY_SECRET_KEY");
+  if (!key) return { status: 0, json: null };
+  try {
+    const res = await fetch(`${POTPAY_BASE}${path}`, {
+      method: init?.method ?? "GET",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        Accept: "application/json",
+        ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      },
+      body: init?.body,
+      cache: "no-store",
+      signal: AbortSignal.timeout(20_000),
+    });
+    const text = await res.text();
+    let json: Record<string, unknown> | null = null;
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        json = parsed as Record<string, unknown>;
+      }
+    } catch {
+      json = null;
+    }
+    return { status: res.status, json };
+  } catch (err) {
+    console.error("[potpay] request failed", path, err instanceof Error ? err.message : err);
+    return { status: 0, json: null };
+  }
+}
+
+const potpay: GatewayAdapter = {
+  id: "potpay",
+  label: "PotPay",
+  async start({ reference, amount, currency, redirectUrl }) {
+    if (!env("POTPAY_SECRET_KEY")) {
+      return { ok: false, error: "PotPay deposits are not available right now" };
+    }
+    let origin: string;
+    try {
+      origin = new URL(redirectUrl).origin;
+    } catch {
+      return { ok: false, error: "PotPay deposits are not available right now" };
+    }
+
+    // No phone_number: that asks PotPay for its own checkout page, where the
+    // player enters the number and approves the payment.
+    const { status, json } = await potpayRequest("/payments/initialize/", {
+      method: "POST",
+      body: JSON.stringify({
+        amount: Math.round(amount * 100) / 100,
+        currency: currency.toUpperCase(),
+        reference,
+        domain: potpayDomain(origin),
+        callback_url: `${origin}${POTPAY_CALLBACK_PATH}?ref=${encodeURIComponent(reference)}`,
+      }),
+    });
+
+    const checkout = httpsCheckoutUrl(json?.checkout_url);
+    if (!(status >= 200 && status < 300 && checkout)) {
+      const message =
+        status >= 200 && status < 300
+          ? "PotPay did not return a payment page"
+          : potpayErrorMessage(json, status);
+      console.error("[potpay] initialize", status, JSON.stringify(json ?? {}).slice(0, 300));
+      return { ok: false, error: message };
+    }
+
+    return {
+      ok: true,
+      redirectUrl: checkout,
+      metadata: {
+        potpay_id: typeof json?.id === "string" || typeof json?.id === "number" ? json.id : null,
+        checkout_url: checkout,
+      },
+    };
+  },
+  async status(reference) {
+    const { status, json } = await potpayRequest(
+      `/payments/verify/${encodeURIComponent(reference)}/`,
+    );
+    // Anything but a clean answer about this very reference leaves it pending.
+    if (!(status >= 200 && status < 300) || !json) return { status: "pending" };
+    if (typeof json.reference === "string" && json.reference !== reference) return { status: "pending" };
+    const state = String(json.status ?? "").toLowerCase();
+    if (state === "failed") return { status: "failed" };
+    if (state !== "success") return { status: "pending" };
+    return {
+      status: "confirmed",
+      paidAmount: paypulseMajorAmount(json.amount),
+      paidCurrency: typeof json.currency === "string" ? json.currency : undefined,
+    };
+  },
+};
+
 const ADAPTERS: Record<Gateway, GatewayAdapter> = {
   alphapay,
   paypulse,
+  potpay,
 };
 
 /**
