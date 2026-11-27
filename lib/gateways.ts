@@ -6,8 +6,8 @@ import type { Gateway } from "./countries";
 /**
  * The payment gateway adapter.
  *
- * Ghana and Nigeria deposits both use AlphaPay. The PayPulse adapter is kept
- * but no country points at it. A confirmed status hands the reference to
+ * Ghana deposits use OpusTack Pay; Nigeria is still on AlphaPay. The PayPulse
+ * and PotPay adapters are kept only so their old deposits can be checked. A confirmed status hands the reference to
  * applyDepositCredit, which is the only function allowed to move money into a
  * wallet.
  *
@@ -755,10 +755,127 @@ const potpay: GatewayAdapter = {
   },
 };
 
+// ------------------------------------------------------------- OpusTack Pay
+
+/**
+ * OpusTack Pay. Hosted checkout: the player picks a network, enters the number
+ * and approves the prompt on OpusTack's page. Amounts are whole pesewas / kobo
+ * (2500 is 25.00). Every reply is { status, message, data }.
+ */
+const OPUSTACK_BASE = "https://opustack-pay-production.up.railway.app";
+
+/** The player's browser returns here, and the dashboard webhook posts here. */
+export const OPUSTACK_CALLBACK_PATH = "/api/deposits/opustack/callback";
+
+async function opustackRequest(
+  path: string,
+  init?: { method?: string; body?: string },
+): Promise<{ status: number; json: Record<string, unknown> | null }> {
+  const key = env("OPUSTACK_SECRET_KEY");
+  if (!key) return { status: 0, json: null };
+  try {
+    const res = await fetch(`${OPUSTACK_BASE}${path}`, {
+      method: init?.method ?? "GET",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        Accept: "application/json",
+        ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      },
+      body: init?.body,
+      cache: "no-store",
+      signal: AbortSignal.timeout(20_000),
+    });
+    const text = await res.text();
+    let json: Record<string, unknown> | null = null;
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        json = parsed as Record<string, unknown>;
+      }
+    } catch {
+      json = null;
+    }
+    return { status: res.status, json };
+  } catch (err) {
+    console.error("[opustack] request failed", path, err instanceof Error ? err.message : err);
+    return { status: 0, json: null };
+  }
+}
+
+/** What a verify reply or a webhook's data block says about one transaction. */
+export function opustackOutcome(
+  data: Record<string, unknown> | null | undefined,
+  reference: string,
+): ChargeOutcome {
+  // Anything but a clean answer about this very reference leaves it pending.
+  if (!data || data.reference !== reference) return { status: "pending" };
+  const state = String(data.status ?? "").toLowerCase();
+  if (state === "failed" || state === "reversed") return { status: "failed" };
+  if (state !== "success") return { status: "pending" };
+  const minor = Number(data.amount);
+  return {
+    status: "confirmed",
+    paidAmount: Number.isFinite(minor) && minor > 0 ? minor / 100 : undefined,
+    paidCurrency: typeof data.currency === "string" ? data.currency : undefined,
+  };
+}
+
+const opustack: GatewayAdapter = {
+  id: "opustack",
+  label: "OpusTack Pay",
+  async start({ reference, amount, currency, email, redirectUrl }) {
+    const unavailable = "Online deposits are not available right now";
+    if (!env("OPUSTACK_SECRET_KEY")) return { ok: false, error: unavailable };
+    let origin: string;
+    try {
+      origin = new URL(redirectUrl).origin;
+    } catch {
+      return { ok: false, error: unavailable };
+    }
+
+    const { status, json } = await opustackRequest("/v1/transactions/initialize", {
+      method: "POST",
+      body: JSON.stringify({
+        email: email || `deposit+${reference.toLowerCase()}@players.pepstake.app`,
+        amount: Math.round(amount * 100),
+        currency: currency.toUpperCase(),
+        reference,
+        // OpusTack adds ?reference=… itself, so this carries no query of its own.
+        callback_url: `${origin}${OPUSTACK_CALLBACK_PATH}`,
+        metadata: { type: "deposit" },
+      }),
+    });
+
+    const data = (json?.data ?? null) as Record<string, unknown> | null;
+    const checkout = httpsCheckoutUrl(data?.authorization_url);
+    if (!(status >= 200 && status < 300 && json?.status === true && checkout)) {
+      const said = typeof json?.message === "string" ? json.message.trim() : "";
+      console.error("[opustack] initialize", status, said);
+      // 400 is about this request and safe to show; key, account and outage
+      // problems are the operator's to fix, not the player's to read.
+      return { ok: false, error: status === 400 && said ? said.slice(0, 160) : unavailable };
+    }
+
+    return {
+      ok: true,
+      redirectUrl: checkout,
+      metadata: { checkout_url: checkout, opustack_access_code: data?.access_code ?? null },
+    };
+  },
+  async status(reference) {
+    const { status, json } = await opustackRequest(
+      `/v1/transactions/verify/${encodeURIComponent(reference)}`,
+    );
+    if (!(status >= 200 && status < 300) || json?.status !== true) return { status: "pending" };
+    return opustackOutcome(json.data as Record<string, unknown> | null, reference);
+  },
+};
+
 const ADAPTERS: Record<Gateway, GatewayAdapter> = {
   alphapay,
   paypulse,
   potpay,
+  opustack,
 };
 
 /**

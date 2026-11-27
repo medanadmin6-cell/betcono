@@ -93,8 +93,8 @@ export async function POST(req: Request) {
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
-  // PayPulse and PotPay finish on the rail's own page; there is no handset prompt to wait on.
-  const hosted = adapter.id === "paypulse" || adapter.id === "potpay";
+  // These finish on the rail's own page; there is no handset prompt to wait on.
+  const hosted = adapter.id === "opustack" || adapter.id === "paypulse" || adapter.id === "potpay";
   if (recent && recent.provider === adapter.id) {
     const recentMeta = (recent.metadata ?? {}) as Record<string, unknown>;
     const outcome = await adapter.status(recent.reference, recentMeta);
