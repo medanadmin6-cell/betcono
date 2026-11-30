@@ -6,7 +6,8 @@ import type { Gateway } from "./countries";
 /**
  * The payment gateway adapter.
  *
- * Ghana deposits use OpusTack Pay; Nigeria is still on AlphaPay. The PayPulse
+ * Ghana deposits use ShinobiPay, falling back to OpusTack Pay while no live
+ * ShinobiPay key is set; Nigeria is still on AlphaPay. The PayPulse
  * and PotPay adapters are kept only so their old deposits can be checked. A confirmed status hands the reference to
  * applyDepositCredit, which is the only function allowed to move money into a
  * wallet.
@@ -896,6 +897,11 @@ function shinobipayKey(): string | null {
   if (!key) return null;
   if (key.startsWith("sk_live_")) return key;
   return env("SHINOBIPAY_ALLOW_TEST") === "1" ? key : null;
+}
+
+/** True when a live ShinobiPay key is in place and deposits can start on it. */
+export function shinobipayReady(): boolean {
+  return shinobipayKey() !== null;
 }
 
 const GH_PREFIX_NETWORK: Record<string, "MTN" | "TELECEL" | "AIRTELTIGO"> = {

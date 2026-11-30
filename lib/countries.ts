@@ -48,7 +48,7 @@ const BASE: Record<string, CountryConfig> = {
     currencySymbol: "GH₵",
     dialCode: "233",
     phoneDigits: 9,
-    gateway: "opustack",
+    gateway: "shinobipay",
     payoutRail: "mobile",
     kyc: [],
 

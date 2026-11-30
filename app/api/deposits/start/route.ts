@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/supabase";
 import { getCountry } from "@/lib/countries";
 import { alphapaySessionUrl, httpsCheckoutUrl } from "@/lib/alphapay-url";
-import { adapterFor, alphapayHostedUrl } from "@/lib/gateways";
+import { adapterFor, alphapayHostedUrl, shinobipayReady } from "@/lib/gateways";
 import { paymentReference } from "@/lib/codes";
 import { isFrozen, FROZEN_MESSAGE } from "@/lib/schema";
 
@@ -45,7 +45,11 @@ export async function POST(req: Request) {
   }
 
   const country = getCountry(user.country_code);
-  const adapter = country.gateway ? adapterFor(country.gateway) : undefined;
+  // Until a live ShinobiPay key is set on this deployment, its deposits go to
+  // OpusTack instead of failing.
+  const gateway =
+    country.gateway === "shinobipay" && !shinobipayReady() ? "opustack" : country.gateway;
+  const adapter = gateway ? adapterFor(gateway) : undefined;
   if (!adapter) {
     return NextResponse.json(
       { error: "Online deposits are not available in your country yet." },
