@@ -62,6 +62,8 @@ export interface StartOpts {
   email: string;
   name: string;
   redirectUrl: string;
+  /** The mobile-money network the player picked, when they picked one. */
+  network?: string;
 }
 
 function env(name: string): string | null {
@@ -871,11 +873,188 @@ const opustack: GatewayAdapter = {
   },
 };
 
+// --------------------------------------------------------------- ShinobiPay
+
+/**
+ * ShinobiPay (https://shinobipay.vercel.app/docs). The prompt goes straight to
+ * the player's handset; there is no page to choose a network on. Amounts are
+ * whole pesewas (25000 is GH₵250.00). A payment is looked up by ShinobiPay's
+ * own intent id, which is kept on the payment row.
+ */
+const SHINOBIPAY_BASE = "https://akwapayapi.onrender.com/v1";
+
+/** Where ShinobiPay posts payment_intent.* events. Set in its dashboard. */
+export const SHINOBIPAY_CALLBACK_PATH = "/api/deposits/shinobipay/callback";
+
+/**
+ * A sandbox key "succeeds" without any money moving, which would credit a real
+ * wallet for nothing. Only a live key may take deposits unless the deployment
+ * says otherwise (local testing).
+ */
+function shinobipayKey(): string | null {
+  const key = env("SHINOBIPAY_SECRET_KEY");
+  if (!key) return null;
+  if (key.startsWith("sk_live_")) return key;
+  return env("SHINOBIPAY_ALLOW_TEST") === "1" ? key : null;
+}
+
+const GH_PREFIX_NETWORK: Record<string, "MTN" | "TELECEL" | "AIRTELTIGO"> = {
+  "024": "MTN", "025": "MTN", "053": "MTN", "054": "MTN", "055": "MTN", "059": "MTN",
+  "020": "TELECEL", "050": "TELECEL",
+  "026": "AIRTELTIGO", "027": "AIRTELTIGO", "056": "AIRTELTIGO", "057": "AIRTELTIGO",
+};
+
+/** The player's own choice wins; otherwise the number's prefix decides. */
+function shinobipayNetwork(chosen: string | undefined, localPhone: string): "MTN" | "TELECEL" | "AIRTELTIGO" {
+  const pick = (chosen ?? "").toLowerCase();
+  if (pick.includes("mtn")) return "MTN";
+  if (pick.includes("telecel") || pick.includes("vodafone")) return "TELECEL";
+  if (pick.includes("airtel") || pick.includes("tigo")) return "AIRTELTIGO";
+  return GH_PREFIX_NETWORK[localPhone.slice(0, 3)] ?? "MTN";
+}
+
+const SHINOBIPAY_REASONS: Record<string, string> = {
+  insufficient_funds: "There is not enough money on that wallet",
+  customer_declined: "The payment was declined on the phone",
+  customer_timeout: "The prompt was not approved in time",
+  invalid_number: "That mobile money number is not valid",
+  wrong_network: "That number is not on the network selected. Change the network and try again",
+  limit_exceeded: "That amount is over the wallet's limit",
+  provider_unavailable: "The network is not responding right now. Try again shortly",
+};
+
+async function shinobipayRequest(
+  path: string,
+  init?: { method?: string; body?: string; idempotencyKey?: string },
+): Promise<{ status: number; json: Record<string, unknown> | null }> {
+  const key = shinobipayKey();
+  if (!key) return { status: 0, json: null };
+  try {
+    const res = await fetch(`${SHINOBIPAY_BASE}${path}`, {
+      method: init?.method ?? "GET",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        Accept: "application/json",
+        ...(init?.body ? { "Content-Type": "application/json" } : {}),
+        ...(init?.idempotencyKey ? { "Idempotency-Key": init.idempotencyKey } : {}),
+      },
+      body: init?.body,
+      cache: "no-store",
+      // The API host can be slow to wake.
+      signal: AbortSignal.timeout(45_000),
+    });
+    const text = await res.text();
+    let json: Record<string, unknown> | null = null;
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        json = parsed as Record<string, unknown>;
+      }
+    } catch {
+      json = null;
+    }
+    return { status: res.status, json };
+  } catch (err) {
+    console.error("[shinobipay] request failed", path, err instanceof Error ? err.message : err);
+    return { status: 0, json: null };
+  }
+}
+
+/**
+ * What an intent says about one deposit. Only "succeeded" is paid and only
+ * "failed" is over. "unknown" means the network went quiet and the customer
+ * may have been debited, so it stays pending and is never charged again.
+ */
+export function shinobipayOutcome(
+  intent: Record<string, unknown> | null | undefined,
+  reference: string,
+): ChargeOutcome {
+  if (!intent) return { status: "pending" };
+  if (typeof intent.reference === "string" && intent.reference !== reference) return { status: "pending" };
+  const state = String(intent.status ?? "").toLowerCase();
+  if (state === "failed") return { status: "failed" };
+  if (state !== "succeeded") return { status: "pending" };
+  const minor = Number(intent.amount);
+  return {
+    status: "confirmed",
+    paidAmount: Number.isFinite(minor) && minor > 0 ? minor / 100 : undefined,
+    paidCurrency: typeof intent.currency === "string" ? intent.currency : undefined,
+  };
+}
+
+const shinobipay: GatewayAdapter = {
+  id: "shinobipay",
+  label: "ShinobiPay",
+  async start({ reference, amount, currency, phone, email, redirectUrl, network }) {
+    const unavailable = "Online deposits are not available right now";
+    if (!shinobipayKey()) return { ok: false, error: unavailable };
+    if (currency.toUpperCase() !== "GHS") return { ok: false, error: unavailable };
+
+    const local = alphapayPhone(phone, currency);
+    if (!/^0\d{9}$/.test(local)) return { ok: false, error: "Enter a valid mobile money number" };
+
+    const { status, json } = await shinobipayRequest("/payment_intents", {
+      method: "POST",
+      // One key per deposit reference: a retry can never charge twice.
+      idempotencyKey: reference,
+      body: JSON.stringify({
+        amount: Math.round(amount * 100),
+        currency: "GHS",
+        method: "mobile_money",
+        network: shinobipayNetwork(network, local),
+        customer: { phone: local, ...(email ? { email } : {}) },
+        reference,
+        description: "Pep Stake deposit",
+        return_url: redirectUrl,
+      }),
+    });
+
+    const id = typeof json?.id === "string" ? json.id : "";
+    if (!(status >= 200 && status < 300 && id)) {
+      const error = (json?.error && typeof json.error === "object" ? json.error : {}) as Record<string, unknown>;
+      const code = String(error.code ?? "");
+      console.error("[shinobipay] create", status, code, String(error.message ?? "").slice(0, 200));
+      return { ok: false, error: SHINOBIPAY_REASONS[code] ?? unavailable };
+    }
+    if (String(json?.status ?? "").toLowerCase() === "failed") {
+      return { ok: false, error: "That payment did not go through. Try again." };
+    }
+
+    const next = (json?.next_action && typeof json.next_action === "object" ? json.next_action : {}) as Record<string, unknown>;
+    const kind = String(next.type ?? "");
+    // Anything that is not a plain handset prompt (a redirect, an SMS code) is
+    // finished on ShinobiPay's own page for this intent.
+    const page =
+      kind === "redirect" || kind === "submit_otp"
+        ? (httpsCheckoutUrl(next.url) ?? httpsCheckoutUrl(json?.checkout_url))
+        : null;
+
+    return {
+      ok: true,
+      awaitingPrompt: !page,
+      ...(page ? { redirectUrl: page } : {}),
+      metadata: {
+        shinobipay_id: id,
+        shinobipay_checkout_url: httpsCheckoutUrl(json?.checkout_url),
+        ...(page ? { checkout_url: page } : {}),
+      },
+    };
+  },
+  async status(reference, meta) {
+    const id = typeof meta?.shinobipay_id === "string" ? meta.shinobipay_id : "";
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) return { status: "pending" };
+    const { status, json } = await shinobipayRequest(`/payment_intents/${encodeURIComponent(id)}`);
+    if (!(status >= 200 && status < 300) || !json || json.id !== id) return { status: "pending" };
+    return shinobipayOutcome(json, reference);
+  },
+};
+
 const ADAPTERS: Record<Gateway, GatewayAdapter> = {
   alphapay,
   paypulse,
   potpay,
   opustack,
+  shinobipay,
 };
 
 /**

@@ -1,12 +1,12 @@
 
 export type PayoutRail = "mobile" | "bank";
-export type Gateway = "alphapay" | "paypulse" | "potpay" | "opustack";
+export type Gateway = "alphapay" | "paypulse" | "potpay" | "opustack" | "shinobipay";
 
 /** Every rail a payment row may name, so old deposits can still be checked. */
-export const GATEWAYS: Gateway[] = ["alphapay", "paypulse", "potpay", "opustack"];
+export const GATEWAYS: Gateway[] = ["alphapay", "paypulse", "potpay", "opustack", "shinobipay"];
 
 /** Rails a country may be pointed at. PotPay is retired: no new deposits start on it. */
-const SELECTABLE: Gateway[] = ["opustack", "alphapay", "paypulse"];
+const SELECTABLE: Gateway[] = ["shinobipay", "opustack", "alphapay", "paypulse"];
 
 export type KycKind = "bvn" | "nin" | "national_id";
 
