@@ -7,6 +7,8 @@
  * than guessing. A wrong settlement moves real money.
  */
 
+import { fetchEspnResults, isEspnId } from "./espn";
+
 const BASE = "https://v3.football.api-sports.io";
 const TTL_MS = 5 * 60_000;
 
@@ -70,7 +72,16 @@ export async function fetchResults(ids: string[]): Promise<Map<string, MatchResu
   const out = new Map<string, MatchResult>();
   const wanted: string[] = [];
 
+  // Fallback-feed fixtures are settled from the feed they came from. Their ids
+  // must never reach API-Football: it joins ids with dashes, so "espn-123"
+  // would be read as a request for an unrelated fixture 123.
+  const espnIds = ids.filter(isEspnId);
+  if (espnIds.length) {
+    for (const [id, value] of await fetchEspnResults(espnIds)) out.set(id, value);
+  }
+
   for (const id of ids) {
+    if (isEspnId(id)) continue;
     const hit = cache.get(id);
     if (hit && Date.now() - hit.at < TTL_MS) out.set(id, hit.value);
     else wanted.push(id);
@@ -126,7 +137,7 @@ interface RawStat {
  * has a corners leg riding on it.
  */
 export async function attachCorners(fixtureId: string, result: MatchResult): Promise<MatchResult> {
-  if (result.cornersHome !== null) return result;
+  if (result.cornersHome !== null || isEspnId(fixtureId)) return result;
 
   const raw = await call<RawStat[]>(`/fixtures/statistics?fixture=${encodeURIComponent(fixtureId)}`);
   if (!raw || raw.length < 2) return result;

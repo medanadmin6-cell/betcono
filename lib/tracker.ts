@@ -1,5 +1,6 @@
 import { db } from "./supabase";
 import { matchClock } from "./clock";
+import { isEspnId } from "./espn";
 
 /**
  * Match tracker data: what has actually happened in a match.
@@ -170,9 +171,12 @@ export async function getTracker(matchId: string, homeTeamId: number | null = nu
   const cached = cache.get(matchId);
   if (cached && Date.now() - cached.at < TTL_MS) return cached.value;
 
+  // A fallback-feed fixture has no API-Football events to ask for.
   const value = matchId.startsWith("cm_")
     ? await customTracker(matchId.slice(3))
-    : await upstreamTracker(matchId, homeTeamId);
+    : isEspnId(matchId)
+      ? { events: [], stats: [] }
+      : await upstreamTracker(matchId, homeTeamId);
 
   if (cache.size > 200) cache.clear();
   cache.set(matchId, { at: Date.now(), value });

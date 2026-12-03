@@ -12,6 +12,7 @@ import { buildMarkets } from "./markets";
 import { matchClock, scoreFromTimeline } from "./clock";
 import { deriveMarkets, driftOdds, applyBoost, type Market } from "./odds";
 import { correctScoreMarket, goalCountMarkets, teamMarkets } from "./scoreline";
+import { fetchEspnFixtures, isEspnId } from "./espn";
 
 /**
  * The public fixture feed.
@@ -22,6 +23,9 @@ import { correctScoreMarket, goalCountMarkets, teamMarkets } from "./scoreline";
  *
  * If Supabase is unavailable the custom matches are dropped and the upstream
  * fixtures still render: the feed degrades to fewer matches, never to none.
+ *
+ * Fallback: lib/espn.ts is an ESPN feed used only when API-Football returns
+ * nothing.
  */
 
 export interface FeedMatch {
@@ -91,7 +95,12 @@ export async function getFeed(opts: { fresh?: boolean } = {}): Promise<FeedMatch
     loadOverrides(opts.fresh),
   ]);
 
-  const merged = [...custom, ...upstream];
+  // ESPN only when API-Football gave us nothing, which is what an exhausted
+  // daily quota looks like. It is a fallback rather than a supplement: showing
+  // both would put the same match on the board twice under two different ids.
+  const fallback = upstream.length === 0 ? await fetchEspnFixtures() : [];
+
+  const merged = [...custom, ...upstream, ...fallback];
 
   const withOverrides = merged.map((m) => {
     const o = overrides.get(m.id);
@@ -320,6 +329,15 @@ export async function getMatchDetail(
   // Operator-created matches are priced by the operator; there is no upstream
   // book for them, so the derived set is the whole truth.
   if (match.source === "custom") return match;
+
+  // A fallback fixture has no API-Football book to ask for. Its real 1X2 price
+  // carries the whole derived board, the same as an unpriced upstream fixture.
+  if (isEspnId(id)) {
+    const headline = match.markets.find((m) => m.key === "1x2");
+    const [h, d, a] = (headline?.prices ?? []).map((p) => p.odds);
+    if (!h || !d || !a) return match;
+    return { ...match, markets: fullDerivedMarkets(h, d, a) };
+  }
 
   const bookmakers = await fetchFixtureOdds(id);
   const full = buildMarkets(bookmakers);
